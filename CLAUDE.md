@@ -10,7 +10,7 @@ This is an MCP (Model Context Protocol) server that provides tools for interacti
 
 - **Language**: TypeScript (ES2022)
 - **Module System**: Node16 ESM
-- **Runtime**: Node.js >= 18
+- **Runtime**: Node.js >= 20
 - **Key Dependencies**:
   - `@modelcontextprotocol/sdk` - MCP server SDK
   - `zod` - Schema validation
@@ -20,8 +20,15 @@ This is an MCP (Model Context Protocol) server that provides tools for interacti
 
 ```
 src/
-├── index.ts              # MCP server entry point, tool definitions and handlers
-└── infomaniak-client.ts  # Infomaniak API client with typed methods
+├── index.ts              # Entry point: reads the environment, starts a transport
+├── server.ts             # Tool definitions and handlers
+├── access-policy.ts      # Enabled tools, read-only mode, writable zones
+├── zone.ts               # Strict zone name normalization
+├── schemas.ts            # Zod validation of tool inputs
+├── infomaniak-client.ts  # Infomaniak API client with typed methods
+├── kchat-client.ts       # kChat API client
+└── transports/           # stdio, http, and bearer authentication
+scripts/live-dns-test.mjs # DNS check against the real API
 ```
 
 ## Build and Run Commands
@@ -34,15 +41,17 @@ npm start            # Run the built server
 npm test             # Run unit tests
 npm run test:watch   # Run tests in watch mode
 npm run test:coverage # Run tests with coverage report
+npm run test:live -- <zone> # DNS check against the real API (asks for a token)
 npm run typecheck    # Type check without emitting
 npm run inspector    # Test with MCP Inspector (requires INFOMANIAK_API_TOKEN env var)
 ```
 
 ## Architecture
 
-### MCP Server (`src/index.ts`)
+### MCP Server (`src/server.ts`)
 - Defines 50+ tools organized by service category (domains, mail, hosting, etc.)
-- Uses stdio transport for communication
+- Uses stdio or HTTP transport; HTTP requires `MCP_AUTH_TOKEN`
+- Every call goes through `assertCallAllowed()` before the handler
 - Requires `INFOMANIAK_API_TOKEN` environment variable
 - Each tool maps to one or more `InfomaniakClient` methods
 
@@ -81,18 +90,21 @@ npm run inspector    # Test with MCP Inspector (requires INFOMANIAK_API_TOKEN en
 
 ### Adding a New Tool
 
-1. Add tool definition to the `tools` array in `src/index.ts` with:
-   - `name`: Prefixed with `infomaniak_`
+1. Add tool definition to the `tools` array in `src/server.ts` with:
+   - `name`: Prefixed with `infomaniak_`. Read tools must start with `get_`, `list_` or `search_`: any other name is treated as a write
    - `description`: Clear description of what it does
    - `inputSchema`: JSON Schema for parameters
 
-2. Add the handler in the `switch` statement in `CallToolRequestSchema` handler
+2. Make sure one preset in `src/access-policy.ts` matches the name. A tool that modifies a zone must take it as `domain`, so that the allowlist applies
 
-3. If needed, add corresponding method to `InfomaniakClient` class with proper TypeScript types
+3. Add the handler in the `switch` statement in `CallToolRequestSchema` handler
+
+4. If needed, add corresponding method to `InfomaniakClient` class with proper TypeScript types
 
 ### API Endpoint Patterns
 
-- API version is in the path: `/1/` (v1) or `/2/` (v2 for kDrive)
+- API version is in the path: `/1/` (v1) or `/2/` (v2 for kDrive and DNS)
+- DNS records: `/2/zones/{zone}/records`
 - Account-scoped endpoints: `/1/account/{account_id}/...`
 - Service-specific: `/1/domain/`, `/1/mail/`, `/1/web/`, etc.
 

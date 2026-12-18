@@ -1,202 +1,143 @@
 # Infomaniak MCP Server
 
-[![npm version](https://badge.fury.io/js/infomaniak-mcp-server.svg)](https://www.npmjs.com/package/infomaniak-mcp-server)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![CI](https://github.com/YOUR_USERNAME/infomaniak-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_USERNAME/infomaniak-mcp-server/actions/workflows/ci.yml)
 
-A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for interacting with the [Infomaniak API](https://developer.infomaniak.com/). This server enables AI assistants like Claude to manage Infomaniak services including domains, email, web hosting, kDrive, and more.
+A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for the [Infomaniak API](https://developer.infomaniak.com/), made to be self-hosted and used from Claude. It manages DNS records by default, and can expose the other Infomaniak services (email, web hosting, kDrive, VPS...) when you enable them.
 
-<p align="center">
-  <img src="https://www.infomaniak.com/img/common/logo_infomaniak.jpg" alt="Infomaniak" height="60">
-</p>
+## 🔒 Security model
 
-## ✨ Features
+The Infomaniak token stays on the server, so anyone who can call the server acts with it. These limits apply to every call:
 
-- 🌐 **Domain Management** - List domains, full DNS record CRUD operations
-- 📧 **Email Services** - Manage mailboxes, aliases, and mail configurations  
-- 🖥️ **Web Hosting** - Manage sites, PHP versions, and MySQL databases
-- 💾 **kDrive** - Access and manage kDrive cloud storage
-- 🔒 **Swiss Backup** - View and manage backup products
-- 🖧 **VPS & Servers** - Control VPS instances and dedicated servers
-- 📜 **SSL Certificates** - View certificate information
-- 💰 **Invoicing** - Access billing and invoice data
-- 🔧 **Generic API** - Make custom API calls for advanced operations
+- **Authentication**: in HTTP mode, the server does not start without `MCP_AUTH_TOKEN`, and answers `401` to any `/mcp` request that does not carry it. Only `/health` is public.
+- **Tools**: only the `dns` preset is enabled by default (`INFOMANIAK_ENABLED_TOOLS`).
+- **Zones**: no DNS zone can be modified until you list it in `INFOMANIAK_ALLOWED_ZONES`.
+- **Read-only mode**: `INFOMANIAK_READ_ONLY=true` refuses every modification.
 
-## 📋 Prerequisites
+Also give the Infomaniak token the smallest scope you can: these limits protect the server, not a leaked token.
 
-- Node.js 18 or higher
-- An Infomaniak account with API access
-- An API token from Infomaniak
+## 🔑 Getting your API token
 
-## 🔑 Getting Your API Token
+1. Open the [token management page](https://manager.infomaniak.com/v3/ng/accounts/token/list) of the Infomaniak Manager.
+2. Create a token. For DNS, the API needs the `dns:read` and `dns:write` permissions; in the Manager, select the `domain` scope.
+3. Store it in a password manager. Never commit it.
 
-1. Log in to your [Infomaniak Manager](https://manager.infomaniak.com)
-2. Navigate to **Account** → **API Tokens** or visit [token management](https://manager.infomaniak.com/v3/ng/accounts/token/list)
-3. Click **"Create a token"**
-4. Select the appropriate scopes for your needs:
-   - `account` - Account management
-   - `domain` - Domain management
-   - `mail` - Email services
-   - `web` - Web hosting
-   - `drive` - kDrive access
-   - `swiss_backup` - Backup services
-   - `vps` - VPS management
-   - `dedicated` - Dedicated servers
-   - `certificate` - SSL certificates
-   - `invoicing` - Billing access
-5. Copy and securely store your token
+Other presets need the matching scopes (`mail`, `web`, `drive`...).
 
 ## 📦 Installation
 
-### Using npm (recommended)
+The server is not published on npm: use the Docker image or build it from source.
+
+### Docker
 
 ```bash
-npm install -g infomaniak-mcp-server
+docker build -t infomaniak-mcp .
+docker run -d -p 3000:3000 \
+  -e INFOMANIAK_API_TOKEN \
+  -e MCP_AUTH_TOKEN \
+  -e INFOMANIAK_ALLOWED_ZONES=example.com \
+  infomaniak-mcp
 ```
+
+`-e NAME` without a value passes the variable from your shell, which keeps secrets out of the command. The image runs in HTTP stateless mode on port 3000.
 
 ### From source
 
+Requires Node.js 20 or higher.
+
 ```bash
-git clone https://github.com/YOUR_USERNAME/infomaniak-mcp-server.git
-cd infomaniak-mcp-server
-npm install
+git clone https://github.com/daniviber/infomaniak_mcp.git
+cd infomaniak_mcp
+npm ci
 npm run build
 ```
 
 ## ⚙️ Configuration
 
-### Claude Desktop
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `INFOMANIAK_API_TOKEN` | - | Infomaniak API token (required) |
+| `MCP_AUTH_TOKEN` | - | Secret that clients must send, at least 32 characters (required in HTTP mode). Generate it with `openssl rand -hex 32` |
+| `INFOMANIAK_ENABLED_TOOLS` | `dns` | Comma-separated presets and/or tool names |
+| `INFOMANIAK_ALLOWED_ZONES` | none | Comma-separated DNS zones that may be modified, or `*` for all. Exact match: `example.com` does not include a separate `sub.example.com` zone |
+| `INFOMANIAK_READ_ONLY` | `false` | `true` hides and refuses every tool that modifies something |
+| `MCP_TRANSPORT` | `stdio` (`http` in the image) | `stdio` or `http` |
+| `PORT`, `MCP_PORT` | `3000` | HTTP port |
+| `MCP_STATELESS` | `false` (`true` in the image) | Handle each request without a session. Recommended behind a proxy: clients are not affected by restarts |
+| `KCHAT_HOST`, `KCHAT_TOKEN` | - | Needed by the `kchat` preset |
 
-Add to your Claude Desktop configuration file:
+An invalid value stops the server at startup, so that a typo cannot remove a protection.
 
-| OS | Path |
-|----|------|
-| macOS | `~/Library/Application Support/Claude/claude_desktop_config.json` |
-| Windows | `%APPDATA%\Claude\claude_desktop_config.json` |
-| Linux | `~/.config/Claude/claude_desktop_config.json` |
+### Presets
 
-```json
-{
-  "mcpServers": {
-    "infomaniak": {
-      "command": "npx",
-      "args": ["-y", "infomaniak-mcp-server"],
-      "env": {
-        "INFOMANIAK_API_TOKEN": "your-api-token-here"
-      }
-    }
-  }
-}
+| Preset | Content |
+|--------|---------|
+| `dns` | List, create, update and delete DNS records |
+| `account` | Profile, accounts, products |
+| `domains` | Domains, nameservers, **renewal (billed)** |
+| `mail` | Mailboxes, aliases, redirections, autoresponders |
+| `hosting` | Sites, databases, cron jobs, FTP accounts |
+| `kdrive`, `backup` | kDrive files, Swiss Backup |
+| `servers` | VPS and dedicated servers, including reboot |
+| `certificates`, `invoicing` | SSL certificates, invoices |
+| `kchat` | kChat messages and channels |
+| `all` | All of the above |
+
+`infomaniak_api_call` can reach any endpoint, so no preset includes it: enable it by name. It can only send `GET` requests unless `INFOMANIAK_ALLOWED_ZONES` is `*`.
+
+## ☁️ Deploying
+
+The server speaks plain HTTP: put it behind a reverse proxy that provides HTTPS, and forward to port `3000`.
+
+Once deployed, check that `https://<domain>/health` answers `{"status":"ok",...}` and `https://<domain>/mcp` answers `401`.
+
+### HTTP endpoints
+
+| Endpoint | Authentication | Description |
+|----------|----------------|-------------|
+| `GET /health` | No | Health check |
+| `POST /mcp` | Yes | MCP messages |
+| `GET /mcp`, `DELETE /mcp` | Yes | Notification stream and end of session (stateful mode only) |
+
+## 🔌 Connecting Claude
+
+### claude.ai (web, desktop and mobile)
+
+1. Open [Customize → Connectors](https://claude.ai/customize/connectors), then **+ Add** → **Add custom connector**.
+2. Enter `https://<domain>/mcp` and continue.
+3. As the sign-in method, choose **API key**, paste `MCP_AUTH_TOKEN` and send it as **Authorization: Bearer**.
+4. Add, then connect.
+
+The authentication of a connector cannot be edited afterwards: to change the token, remove the connector and add it again. See [Anthropic's documentation](https://claude.com/docs/connectors/custom/remote-mcp).
+
+### Claude Code
+
+```bash
+claude mcp add --transport http infomaniak https://<domain>/mcp \
+  --header "Authorization: Bearer $MCP_AUTH_TOKEN"
 ```
 
-Or if installed globally or from source:
+### Claude Desktop, locally (stdio)
+
+After building from source, add this to `claude_desktop_config.json`:
 
 ```json
 {
   "mcpServers": {
     "infomaniak": {
       "command": "node",
-      "args": ["/path/to/infomaniak-mcp-server/build/index.js"],
+      "args": ["/path/to/infomaniak_mcp/build/index.js"],
       "env": {
-        "INFOMANIAK_API_TOKEN": "your-api-token-here"
+        "INFOMANIAK_API_TOKEN": "your-api-token",
+        "INFOMANIAK_ALLOWED_ZONES": "example.com"
       }
     }
   }
 }
 ```
 
-### Environment Variables
-
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `INFOMANIAK_API_TOKEN` | Yes | - | Your Infomaniak API token |
-| `MCP_TRANSPORT` | No | `stdio` | Transport mode: `stdio` or `http` |
-| `MCP_PORT` | No | `3000` | HTTP server port (when using `http` transport) |
-| `MCP_STATELESS` | No | `false` | Set to `true` for stateless mode |
-
-## 🌐 HTTP Transport
-
-The server supports HTTP transport with SSE streaming, enabling web-based MCP clients and remote connections.
-
-### Starting in HTTP Mode
-
-```bash
-# Using npx
-MCP_TRANSPORT=http MCP_PORT=3000 INFOMANIAK_API_TOKEN=your-token npx infomaniak-mcp-server
-
-# From source
-MCP_TRANSPORT=http MCP_PORT=3000 INFOMANIAK_API_TOKEN=your-token node build/index.js
-```
-
-### HTTP Endpoints
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/health` | GET | Health check - returns server status |
-| `/mcp` | POST | Send JSON-RPC messages (initialize, tool calls, etc.) |
-| `/mcp` | GET | Open SSE stream for server-to-client notifications |
-| `/mcp` | DELETE | Terminate a session |
-| `/mcp/sessions` | GET | List active sessions (for debugging) |
-
-### Session Modes
-
-- **Stateful** (default): Maintains session state across requests. Each client gets a unique session ID returned in the `Mcp-Session-Id` header after initialization.
-- **Stateless**: Each request is independent. Set `MCP_STATELESS=true` for serverless deployments.
-
-### Docker Deployment
-
-```dockerfile
-FROM node:20-alpine
-WORKDIR /app
-RUN npm install -g infomaniak-mcp-server
-ENV MCP_TRANSPORT=http
-ENV MCP_PORT=3000
-EXPOSE 3000
-CMD ["infomaniak-mcp-server"]
-```
-
-```bash
-# Build and run
-docker build -t infomaniak-mcp .
-docker run -p 3000:3000 -e INFOMANIAK_API_TOKEN=your-token infomaniak-mcp
-```
-
-### Connecting from Web Clients
-
-```javascript
-// Step 1: Initialize session
-const initResponse = await fetch('http://localhost:3000/mcp', {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json, text/event-stream'
-  },
-  body: JSON.stringify({
-    jsonrpc: '2.0',
-    method: 'initialize',
-    params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'my-client', version: '1.0.0' } },
-    id: 1
-  })
-});
-const sessionId = initResponse.headers.get('Mcp-Session-Id');
-
-// Step 2: Use session for subsequent requests
-const response = await fetch('http://localhost:3000/mcp', {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json, text/event-stream',
-    'Mcp-Session-Id': sessionId
-  },
-  body: JSON.stringify({
-    jsonrpc: '2.0',
-    method: 'tools/list',
-    id: 2
-  })
-});
-```
-
 ## 🛠️ Available Tools
+
+Only the tools of the enabled presets are exposed.
 
 ### Account & Profile
 
@@ -216,8 +157,10 @@ const response = await fetch('http://localhost:3000/mcp', {
 | `infomaniak_get_domain` | Get domain details |
 | `infomaniak_list_dns_records` | List DNS records |
 | `infomaniak_create_dns_record` | Create DNS record (A, AAAA, CNAME, MX, TXT, etc.) |
-| `infomaniak_update_dns_record` | Update DNS record |
+| `infomaniak_update_dns_record` | Change the target or TTL of a DNS record (the API cannot change its name or type) |
 | `infomaniak_delete_dns_record` | Delete DNS record |
+
+MX and SRV targets start with the priority, for example `10 mail.example.com`. Updating and deleting return the previous record.
 
 ### Email Services
 
@@ -303,7 +246,7 @@ const response = await fetch('http://localhost:3000/mcp', {
 
 ### Create a Mailbox
 ```
-"Create a new email address info@mydomain.com with password SecurePass123"
+"Create a new email address info@mydomain.com"
 ```
 
 ### Check Infrastructure
@@ -319,31 +262,20 @@ const response = await fetch('http://localhost:3000/mcp', {
 
 ## 🔧 Development
 
-### Setup
-
 ```bash
-git clone https://github.com/YOUR_USERNAME/infomaniak-mcp-server.git
-cd infomaniak-mcp-server
-npm install
-```
-
-### Build
-
-```bash
-npm run build
-```
-
-### Watch Mode
-
-```bash
-npm run dev
-```
-
-### Test with MCP Inspector
-
-```bash
+npm run dev        # Rebuild on change
+npm run typecheck
+npm test           # Unit tests, without network access
 INFOMANIAK_API_TOKEN=your-token npm run inspector
 ```
+
+### Testing against the real API
+
+```bash
+npm run test:live -- example.com
+```
+
+Creates, updates and deletes one TXT record named `_mcp-test`, then checks that the rest of the zone is unchanged. The token is asked for without being displayed.
 
 ## ⚠️ API Rate Limits
 
@@ -353,6 +285,12 @@ The Infomaniak API has a rate limit of **60 requests per minute**. Be mindful of
 
 ### "INFOMANIAK_API_TOKEN environment variable is required"
 Ensure you've set the `INFOMANIAK_API_TOKEN` in your MCP client configuration.
+
+### "MCP_AUTH_TOKEN is required with the HTTP transport"
+Set `MCP_AUTH_TOKEN` to a secret of at least 32 characters.
+
+### "Zone ... may not be modified"
+Add the zone to `INFOMANIAK_ALLOWED_ZONES`.
 
 ### "Infomaniak API Error (401)"
 Your API token may be invalid or expired. Generate a new token from Infomaniak Manager.

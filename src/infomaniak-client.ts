@@ -53,7 +53,7 @@ export interface DnsRecord {
   type: string;
   target: string;
   ttl: number;
-  priority?: number;
+  updated_at?: number;
 }
 
 export interface MailService {
@@ -393,7 +393,9 @@ export class InfomaniakClient {
         lastError = error instanceof Error ? error : new Error(String(error));
         const status = (error as { status?: number }).status;
         const isRetryable =
-          status === 429 || (status !== undefined && status >= 500);
+          status === 429 ||
+          // A POST that failed with a 5xx may have been applied: retrying could duplicate it.
+          (status !== undefined && status >= 500 && method !== 'POST');
 
         if (!isRetryable || attempt === this.maxAttempts) throw lastError;
 
@@ -437,47 +439,45 @@ export class InfomaniakClient {
   }
 
   async getDomain(accountId: number, domain: string): Promise<ApiResponse<Domain>> {
-    return this.request<ApiResponse<Domain>>('GET', `/1/domain/account/${accountId}/domain/${domain}`);
+    return this.request<ApiResponse<Domain>>('GET', `/1/domain/account/${accountId}/domain/${encodeURIComponent(domain)}`);
   }
 
   async getDomainNameservers(domain: string): Promise<ApiResponse<DomainNameserver[]>> {
-    return this.request<ApiResponse<DomainNameserver[]>>('GET', `/1/domain/${domain}/nameserver`);
+    return this.request<ApiResponse<DomainNameserver[]>>('GET', `/1/domain/${encodeURIComponent(domain)}/nameserver`);
   }
 
   async updateDomainNameservers(domain: string, nameservers: DomainNameserver[]): Promise<ApiResponse<void>> {
-    return this.request<ApiResponse<void>>('PUT', `/1/domain/${domain}/nameserver`, { nameservers });
+    return this.request<ApiResponse<void>>('PUT', `/1/domain/${encodeURIComponent(domain)}/nameserver`, { nameservers });
   }
 
   async renewDomain(domain: string, duration: number): Promise<ApiResponse<void>> {
-    return this.request<ApiResponse<void>>('POST', `/1/domain/${domain}/renew`, { duration });
+    return this.request<ApiResponse<void>>('POST', `/1/domain/${encodeURIComponent(domain)}/renew`, { duration });
   }
 
-  async getDnsRecords(domain: string): Promise<ApiResponse<DnsRecord[]>> {
-    return this.request<ApiResponse<DnsRecord[]>>('GET', `/1/domain/${domain}/dns/record`);
+  // DNS records (API v2, scopes dns:read and dns:write)
+  async getDnsRecords(zone: string): Promise<ApiResponse<DnsRecord[]>> {
+    return this.request<ApiResponse<DnsRecord[]>>('GET', `/2/zones/${encodeURIComponent(zone)}/records`);
   }
 
-  async createDnsRecord(domain: string, record: {
+  async createDnsRecord(zone: string, record: {
     source: string;
     type: string;
     target: string;
-    ttl?: number;
-    priority?: number;
+    ttl: number;
   }): Promise<ApiResponse<DnsRecord>> {
-    return this.request<ApiResponse<DnsRecord>>('POST', `/1/domain/${domain}/dns/record`, record);
+    return this.request<ApiResponse<DnsRecord>>('POST', `/2/zones/${encodeURIComponent(zone)}/records`, record);
   }
 
-  async updateDnsRecord(domain: string, recordId: number, record: {
-    source?: string;
-    type?: string;
+  /** The API can only change the target and the TTL of an existing record. */
+  async updateDnsRecord(zone: string, recordId: number, record: {
     target?: string;
     ttl?: number;
-    priority?: number;
   }): Promise<ApiResponse<DnsRecord>> {
-    return this.request<ApiResponse<DnsRecord>>('PUT', `/1/domain/${domain}/dns/record/${recordId}`, record);
+    return this.request<ApiResponse<DnsRecord>>('PUT', `/2/zones/${encodeURIComponent(zone)}/records/${recordId}`, record);
   }
 
-  async deleteDnsRecord(domain: string, recordId: number): Promise<ApiResponse<void>> {
-    return this.request<ApiResponse<void>>('DELETE', `/1/domain/${domain}/dns/record/${recordId}`);
+  async deleteDnsRecord(zone: string, recordId: number): Promise<ApiResponse<boolean>> {
+    return this.request<ApiResponse<boolean>>('DELETE', `/2/zones/${encodeURIComponent(zone)}/records/${recordId}`);
   }
 
   // Mail Services

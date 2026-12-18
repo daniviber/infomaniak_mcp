@@ -3,49 +3,61 @@
  */
 
 import { z } from 'zod';
+import { normalizeZone } from './zone.js';
 
 // Common schemas
 export const AccountIdSchema = z.object({
   account_id: z.number({ required_error: 'account_id is required' }).positive('account_id must be positive'),
 });
 
-export const DomainNameSchema = z.object({
-  domain: z.string({ required_error: 'domain is required' }).min(1, 'domain cannot be empty'),
+/** Domain names are used in API paths, so anything but a plain name is refused. */
+const ZoneSchema = z.string({ required_error: 'domain is required' }).min(1, 'domain cannot be empty').transform((value, ctx) => {
+  const zone = normalizeZone(value);
+  if (zone) return zone;
+  ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'domain must be a valid domain name' });
+  return z.NEVER;
 });
 
-// DNS Record schemas
-export const DnsRecordTypeSchema = z.enum(['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'SRV', 'CAA']);
+export const DomainNameSchema = z.object({
+  domain: ZoneSchema,
+});
+
+// DNS Record schemas. They are strict so that a field the API cannot handle
+// (e.g. priority, or type in an update) is an error instead of being ignored.
+export const DnsRecordTypeSchema = z.enum([
+  'A', 'AAAA', 'CAA', 'CNAME', 'DNAME', 'DS', 'MX', 'NS', 'SMIMEA', 'SRV', 'SSHFP', 'TLSA', 'TXT',
+]);
+
+const TtlSchema = z.number().int().min(60).max(86400);
 
 export const ListDnsRecordsSchema = DomainNameSchema;
 
 export const CreateDnsRecordSchema = z.object({
-  domain: z.string().min(1, 'domain is required'),
-  source: z.string({ required_error: 'source is required' }),
+  domain: ZoneSchema,
+  source: z.string({ required_error: 'source is required' }).trim(),
   type: DnsRecordTypeSchema,
   target: z.string({ required_error: 'target is required' }).min(1, 'target cannot be empty'),
-  ttl: z.number().min(60).max(86400).optional(),
-  priority: z.number().min(0).max(65535).optional(),
-});
+  ttl: TtlSchema.default(3600),
+}).strict();
 
 export const UpdateDnsRecordSchema = z.object({
-  domain: z.string().min(1, 'domain is required'),
-  record_id: z.number({ required_error: 'record_id is required' }).positive(),
-  source: z.string().optional(),
-  type: DnsRecordTypeSchema.optional(),
-  target: z.string().min(1).optional(),
-  ttl: z.number().min(60).max(86400).optional(),
-  priority: z.number().min(0).max(65535).optional(),
+  domain: ZoneSchema,
+  record_id: z.number({ required_error: 'record_id is required' }).int().positive(),
+  target: z.string().min(1, 'target cannot be empty').optional(),
+  ttl: TtlSchema.optional(),
+}).strict().refine((value) => value.target !== undefined || value.ttl !== undefined, {
+  message: 'provide target and/or ttl',
 });
 
 export const DeleteDnsRecordSchema = z.object({
-  domain: z.string().min(1, 'domain is required'),
-  record_id: z.number({ required_error: 'record_id is required' }).positive(),
-});
+  domain: ZoneSchema,
+  record_id: z.number({ required_error: 'record_id is required' }).int().positive(),
+}).strict();
 
 // Domain schemas
 export const GetDomainSchema = z.object({
   account_id: z.number().positive(),
-  domain: z.string().min(1),
+  domain: ZoneSchema,
 });
 
 // Mail schemas
@@ -163,7 +175,7 @@ export const ApiCallSchema = z.object({
 export const GetDomainNameserversSchema = DomainNameSchema;
 
 export const UpdateDomainNameserversSchema = z.object({
-  domain: z.string().min(1),
+  domain: ZoneSchema,
   nameservers: z.array(z.object({
     host: z.string().min(1),
     ip: z.string().optional(),
@@ -171,7 +183,7 @@ export const UpdateDomainNameserversSchema = z.object({
 });
 
 export const RenewDomainSchema = z.object({
-  domain: z.string().min(1),
+  domain: ZoneSchema,
   duration: z.number().int().positive(),
 });
 
@@ -361,7 +373,7 @@ export const KChatGetChannelPostsSchema = z.object({
 });
 
 // Helper function to validate and return typed result
-export function validate<T>(schema: z.ZodSchema<T>, data: unknown): T {
+export function validate<T>(schema: z.ZodSchema<T, z.ZodTypeDef, unknown>, data: unknown): T {
   const result = schema.safeParse(data);
   if (!result.success) {
     const errors = result.error.errors.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');

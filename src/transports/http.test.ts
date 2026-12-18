@@ -1,271 +1,135 @@
 /**
- * Tests for HTTP Transport Module
+ * Tests for the HTTP transport, run against the real Express application.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import express, { Express } from "express";
-import request from "supertest";
-import { InfomaniakClient } from "../infomaniak-client.js";
+import { describe, it, expect, beforeEach } from 'vitest';
+import type { Express } from 'express';
+import request from 'supertest';
+import { InfomaniakClient } from '../infomaniak-client.js';
+import { loadAccessPolicy } from '../access-policy.js';
+import { tools } from '../server.js';
+import { readAuthToken } from './auth.js';
+import { createHttpApp } from './http.js';
 
-// Mock the MCP SDK modules
-vi.mock("@modelcontextprotocol/sdk/server/streamableHttp.js", () => ({
-  StreamableHTTPServerTransport: vi.fn().mockImplementation(() => ({
-    sessionId: "test-session-123",
-    handleRequest: vi.fn().mockImplementation(async (_req, res) => {
-      res.json({ jsonrpc: "2.0", result: { tools: [] }, id: 1 });
-    }),
-    close: vi.fn(),
-    onclose: null,
-  })),
-}));
+const TOKEN = 'test-token-0123456789-0123456789-abcdef';
+const ACCEPT = 'application/json, text/event-stream';
+const INITIALIZE = {
+  jsonrpc: '2.0',
+  id: 1,
+  method: 'initialize',
+  params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1.0.0' } },
+};
+const LIST_TOOLS = { jsonrpc: '2.0', id: 2, method: 'tools/list' };
 
-vi.mock("@modelcontextprotocol/sdk/server/index.js", () => ({
-  Server: vi.fn().mockImplementation(() => ({
-    connect: vi.fn().mockResolvedValue(undefined),
-    setRequestHandler: vi.fn(),
-  })),
-}));
-
-vi.mock("@modelcontextprotocol/sdk/types.js", () => ({
-  CallToolRequestSchema: {},
-  ListToolsRequestSchema: {},
-  isInitializeRequest: vi.fn().mockImplementation((body) => {
-    return body?.method === "initialize";
-  }),
-}));
-
-// Create a test app that mirrors the HTTP transport setup
-function createTestApp(): Express {
-  const app = express();
-  app.use(express.json());
-
-  const activeSessions = new Map<string, { close: () => void }>();
-
-  // Health check endpoint
-  app.get("/health", (_req, res) => {
-    res.json({ status: "ok", transport: "http", stateless: false });
+const createApp = (stateless: boolean) =>
+  createHttpApp(new InfomaniakClient({ token: 'unused' }), {
+    authToken: TOKEN,
+    policy: loadAccessPolicy({}, tools.map((tool) => tool.name)),
+    stateless,
   });
 
-  // MCP POST endpoint
-  app.post("/mcp", async (req, res) => {
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
+const post = (app: Express, body: object) =>
+  request(app).post('/mcp').set('Accept', ACCEPT).set('Authorization', `Bearer ${TOKEN}`).send(body);
 
-    if (sessionId && activeSessions.has(sessionId)) {
-      res.json({ jsonrpc: "2.0", result: { tools: [] }, id: 1 });
-    } else if (!sessionId && req.body?.method === "initialize") {
-      const newSessionId = "test-session-" + Date.now();
-      activeSessions.set(newSessionId, { close: () => {} });
-      res.setHeader("mcp-session-id", newSessionId);
-      res.json({ jsonrpc: "2.0", result: { protocolVersion: "2025-03-26" }, id: 1 });
-    } else {
-      res.status(400).json({
-        jsonrpc: "2.0",
-        error: {
-          code: -32600,
-          message: "Invalid request: No session ID provided and not an initialization request",
-        },
-        id: null,
-      });
+describe.each([true, false])('authentication (stateless: %s)', (stateless) => {
+  const app = createApp(stateless);
+
+  it('keeps /health public', async () => {
+    const response = await request(app).get('/health');
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ status: 'ok', transport: 'http', stateless });
+  });
+
+  it.each([
+    ['no header', undefined],
+    ['empty bearer', 'Bearer '],
+    ['wrong token', 'Bearer wrong'],
+    ['truncated token', `Bearer ${TOKEN.slice(0, -1)}`],
+    ['token with a suffix', `Bearer ${TOKEN}x`],
+    ['other scheme', `Basic ${TOKEN}`],
+    ['bare token', TOKEN],
+  ])('answers 401 with %s', async (_label, authorization) => {
+    for (const method of ['post', 'get', 'delete'] as const) {
+      const pending = request(app)[method]('/mcp').set('Accept', ACCEPT);
+      if (authorization !== undefined) pending.set('Authorization', authorization);
+      const response = await (method === 'post' ? pending.send(INITIALIZE) : pending);
+      expect(response.status).toBe(401);
+      expect(response.headers['www-authenticate']).toMatch(/^Bearer/);
+      expect(response.headers['mcp-session-id']).toBeUndefined();
     }
   });
 
-  // MCP GET endpoint (SSE)
-  app.get("/mcp", (req, res) => {
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
-
-    if (!sessionId || !activeSessions.has(sessionId)) {
-      res.status(400).json({
-        jsonrpc: "2.0",
-        error: { code: -32600, message: "Invalid request: Session not found" },
-        id: null,
-      });
-      return;
-    }
-
-    res.setHeader("Content-Type", "text/event-stream");
-    res.status(200).end();
+  it('does not accept the token in the URL', async () => {
+    const response = await request(app).post(`/mcp?token=${TOKEN}&access_token=${TOKEN}`).send(INITIALIZE);
+    expect(response.status).toBe(401);
   });
 
-  // MCP DELETE endpoint
-  app.delete("/mcp", (req, res) => {
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
-
-    if (!sessionId) {
-      res.status(400).json({
-        jsonrpc: "2.0",
-        error: { code: -32600, message: "Invalid request: No session ID provided" },
-        id: null,
-      });
-      return;
-    }
-
-    if (activeSessions.has(sessionId)) {
-      activeSessions.delete(sessionId);
-      res.json({ message: "Session terminated" });
-    } else {
-      res.status(404).json({
-        jsonrpc: "2.0",
-        error: { code: -32600, message: "Session not found" },
-        id: null,
-      });
-    }
+  it('no longer lists sessions', async () => {
+    expect((await request(app).get('/mcp/sessions')).status).toBe(401);
+    const authorized = await request(app).get('/mcp/sessions').set('Authorization', `Bearer ${TOKEN}`);
+    expect(authorized.status).toBe(404);
   });
 
-  // Session management endpoint
-  app.get("/mcp/sessions", (_req, res) => {
-    res.json({
-      activeSessions: Array.from(activeSessions.keys()),
-      count: activeSessions.size,
-    });
-  });
-
-  return app;
-}
-
-describe("HTTP Transport", () => {
-  let app: Express;
-
-  beforeEach(() => {
-    app = createTestApp();
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  describe("Health endpoint", () => {
-    it("should return health status", async () => {
-      const response = await request(app).get("/health");
-
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        status: "ok",
-        transport: "http",
-        stateless: false,
-      });
-    });
-  });
-
-  describe("MCP POST endpoint", () => {
-    it("should handle initialization request without session ID", async () => {
-      const response = await request(app)
-        .post("/mcp")
-        .send({ jsonrpc: "2.0", method: "initialize", id: 1 });
-
-      expect(response.status).toBe(200);
-      expect(response.headers["mcp-session-id"]).toBeDefined();
-      expect(response.body.result.protocolVersion).toBe("2025-03-26");
-    });
-
-    it("should reject non-initialization request without session ID", async () => {
-      const response = await request(app)
-        .post("/mcp")
-        .send({ jsonrpc: "2.0", method: "tools/list", id: 1 });
-
-      expect(response.status).toBe(400);
-      expect(response.body.error.code).toBe(-32600);
-    });
-
-    it("should use Mcp-Session-Id header (per MCP spec)", async () => {
-      // First, initialize to get a session
-      const initResponse = await request(app)
-        .post("/mcp")
-        .send({ jsonrpc: "2.0", method: "initialize", id: 1 });
-
-      const sessionId = initResponse.headers["mcp-session-id"];
-      expect(sessionId).toBeDefined();
-
-      // Then use the session
-      const response = await request(app)
-        .post("/mcp")
-        .set("mcp-session-id", sessionId)
-        .send({ jsonrpc: "2.0", method: "tools/list", id: 2 });
-
-      expect(response.status).toBe(200);
-    });
-  });
-
-  describe("MCP GET endpoint (SSE)", () => {
-    it("should reject GET without session ID", async () => {
-      const response = await request(app).get("/mcp");
-
-      expect(response.status).toBe(400);
-      expect(response.body.error.message).toContain("Session not found");
-    });
-
-    it("should reject GET with invalid session ID", async () => {
-      const response = await request(app)
-        .get("/mcp")
-        .set("mcp-session-id", "invalid-session");
-
-      expect(response.status).toBe(400);
-    });
-  });
-
-  describe("MCP DELETE endpoint", () => {
-    it("should reject DELETE without session ID", async () => {
-      const response = await request(app).delete("/mcp");
-
-      expect(response.status).toBe(400);
-      expect(response.body.error.message).toContain("No session ID provided");
-    });
-
-    it("should return 404 for non-existent session", async () => {
-      const response = await request(app)
-        .delete("/mcp")
-        .set("mcp-session-id", "non-existent");
-
-      expect(response.status).toBe(404);
-    });
-
-    it("should terminate existing session", async () => {
-      // First, initialize to create a session
-      const initResponse = await request(app)
-        .post("/mcp")
-        .send({ jsonrpc: "2.0", method: "initialize", id: 1 });
-
-      const sessionId = initResponse.headers["mcp-session-id"];
-
-      // Then terminate it
-      const response = await request(app)
-        .delete("/mcp")
-        .set("mcp-session-id", sessionId);
-
-      expect(response.status).toBe(200);
-      expect(response.body.message).toBe("Session terminated");
-    });
-  });
-
-  describe("Session management", () => {
-    it("should return empty sessions initially", async () => {
-      const response = await request(app).get("/mcp/sessions");
-
-      expect(response.status).toBe(200);
-      expect(response.body.count).toBe(0);
-    });
-
-    it("should track active sessions", async () => {
-      // Create a session
-      await request(app)
-        .post("/mcp")
-        .send({ jsonrpc: "2.0", method: "initialize", id: 1 });
-
-      const response = await request(app).get("/mcp/sessions");
-
-      expect(response.status).toBe(200);
-      expect(response.body.count).toBe(1);
-    });
+  it('accepts the right token', async () => {
+    const response = await post(app, INITIALIZE);
+    expect(response.status).toBe(200);
+    expect(response.text).toContain('infomaniak-mcp-server');
   });
 });
 
-describe("InfomaniakClient integration", () => {
-  it("should accept InfomaniakClient instance", () => {
-    const mockClient = {
-      ping: vi.fn(),
-      getProfile: vi.fn(),
-    } as unknown as InfomaniakClient;
+describe('stateless mode', () => {
+  it('answers without a session', async () => {
+    const response = await post(createApp(true), LIST_TOOLS);
+    expect(response.status).toBe(200);
+    expect(response.text).toContain('infomaniak_list_dns_records');
+    expect(response.text).not.toContain('infomaniak_reboot_vps');
+    expect(response.headers['mcp-session-id']).toBeUndefined();
+  });
 
-    expect(mockClient).toBeDefined();
-    expect(typeof mockClient.ping).toBe("function");
+  it('refuses GET and DELETE', async () => {
+    const app = createApp(true);
+    for (const method of ['get', 'delete'] as const) {
+      const response = await request(app)[method]('/mcp').set('Authorization', `Bearer ${TOKEN}`);
+      expect(response.status).toBe(405);
+    }
+  });
+});
+
+describe('stateful mode', () => {
+  let app: Express;
+  beforeEach(() => {
+    app = createApp(false);
+  });
+
+  it('opens, uses and terminates a session', async () => {
+    const sessionId = (await post(app, INITIALIZE)).headers['mcp-session-id'];
+    expect(sessionId).toBeDefined();
+
+    const listed = await post(app, LIST_TOOLS).set('Mcp-Session-Id', sessionId);
+    expect(listed.status).toBe(200);
+
+    const terminated = await request(app)
+      .delete('/mcp')
+      .set('Authorization', `Bearer ${TOKEN}`)
+      .set('Mcp-Session-Id', sessionId);
+    expect(terminated.status).toBe(200);
+    expect((await post(app, LIST_TOOLS).set('Mcp-Session-Id', sessionId)).status).toBe(404);
+  });
+
+  it('refuses a request without a session', async () => {
+    expect((await post(app, LIST_TOOLS)).status).toBe(400);
+  });
+
+  it('answers 404 to an unknown session, so that clients reconnect', async () => {
+    expect((await post(app, LIST_TOOLS).set('Mcp-Session-Id', 'gone')).status).toBe(404);
+  });
+});
+
+describe('readAuthToken', () => {
+  it('refuses a missing, short or malformed token', () => {
+    for (const MCP_AUTH_TOKEN of [undefined, '', 'short', `${TOKEN} ${TOKEN}`]) {
+      expect(() => readAuthToken({ MCP_AUTH_TOKEN })).toThrow('MCP_AUTH_TOKEN is required');
+    }
+    expect(readAuthToken({ MCP_AUTH_TOKEN: TOKEN })).toBe(TOKEN);
   });
 });
