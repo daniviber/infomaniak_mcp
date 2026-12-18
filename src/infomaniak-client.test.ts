@@ -153,6 +153,22 @@ describe('InfomaniakClient', () => {
     });
   });
 
+  describe('retries', () => {
+    it('should not retry a POST after a 5xx, to avoid duplicates', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        headers: { get: () => null },
+        text: () => Promise.resolve('down'),
+      });
+      const retrying = new InfomaniakClient({ token: 'test', maxAttempts: 2 });
+      const record = { source: 'a', type: 'A', target: '1.2.3.4', ttl: 60 };
+
+      await expect(retrying.createDnsRecord('example.com', record)).rejects.toThrow('503');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('ping', () => {
     it('should call GET /1/ping', async () => {
       mockFetch.mockResolvedValueOnce({
@@ -247,7 +263,7 @@ describe('InfomaniakClient', () => {
       const result = await client.getDnsRecords('example.com');
 
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://api.infomaniak.com/1/domain/example.com/dns/record',
+        'https://api.infomaniak.com/2/zones/example.com/records',
         expect.objectContaining({ method: 'GET' })
       );
       expect(result.data).toHaveLength(2);
@@ -271,7 +287,7 @@ describe('InfomaniakClient', () => {
       });
 
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://api.infomaniak.com/1/domain/example.com/dns/record',
+        'https://api.infomaniak.com/2/zones/example.com/records',
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify({ source: 'test', type: 'A', target: '1.2.3.4', ttl: 3600 }),
@@ -296,7 +312,7 @@ describe('InfomaniakClient', () => {
       });
 
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://api.infomaniak.com/1/domain/example.com/dns/record/123',
+        'https://api.infomaniak.com/2/zones/example.com/records/123',
         expect.objectContaining({
           method: 'PUT',
           body: JSON.stringify({ target: '5.6.7.8', ttl: 7200 }),
@@ -313,7 +329,7 @@ describe('InfomaniakClient', () => {
       await client.deleteDnsRecord('example.com', 123);
 
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://api.infomaniak.com/1/domain/example.com/dns/record/123',
+        'https://api.infomaniak.com/2/zones/example.com/records/123',
         expect.objectContaining({ method: 'DELETE' })
       );
     });

@@ -19,6 +19,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:live": "npm run build && node scripts/live-dns-test.mjs",
     "typecheck": "tsc --noEmit",
     "prepublishOnly": "npm run typecheck && npm run test && npm run build",
     "inspector": "npx @modelcontextprotocol/inspector build/index.js"
@@ -45,14 +46,14 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/YOUR_USERNAME/infomaniak-mcp-server.git"
+    "url": "git+https://github.com/daniviber/infomaniak_mcp.git"
   },
   "bugs": {
-    "url": "https://github.com/YOUR_USERNAME/infomaniak-mcp-server/issues"
+    "url": "https://github.com/daniviber/infomaniak_mcp/issues"
   },
-  "homepage": "https://github.com/YOUR_USERNAME/infomaniak-mcp-server#readme",
+  "homepage": "https://github.com/daniviber/infomaniak_mcp#readme",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.25.3",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "cors": "^2.8.5",
     "express": "^5.2.1",
     "zod": "^3.25.76"
@@ -67,6 +68,6 @@
     "vitest": "^4.0.17"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   }
 }

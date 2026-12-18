@@ -82,15 +82,21 @@ describe('CreateDnsRecordSchema', () => {
     expect(result.source).toBe('www');
   });
 
-  it('should accept valid MX record with priority', () => {
-    const result = validate(CreateDnsRecordSchema, {
-      domain: 'example.com',
-      source: '@',
-      type: 'MX',
-      target: 'mail.example.com',
-      priority: 10,
-    });
-    expect(result.priority).toBe(10);
+  it('should reject a separate priority, which the API does not have', () => {
+    expect(() =>
+      validate(CreateDnsRecordSchema, {
+        domain: 'example.com',
+        source: '@',
+        type: 'MX',
+        target: 'mail.example.com',
+        priority: 10,
+      })
+    ).toThrow('priority');
+  });
+
+  it('should default the TTL, which the API requires', () => {
+    const record = { domain: 'example.com', source: 'www', type: 'A', target: '1.2.3.4' };
+    expect(validate(CreateDnsRecordSchema, record).ttl).toBe(3600);
   });
 
   it('should accept optional TTL', () => {
@@ -165,13 +171,18 @@ describe('CreateDnsRecordSchema', () => {
 });
 
 describe('UpdateDnsRecordSchema', () => {
-  it('should require domain and record_id', () => {
-    const result = validate(UpdateDnsRecordSchema, {
-      domain: 'example.com',
-      record_id: 123,
-    });
-    expect(result.domain).toBe('example.com');
-    expect(result.record_id).toBe(123);
+  it('should require a change', () => {
+    expect(() => validate(UpdateDnsRecordSchema, { domain: 'example.com', record_id: 123 })).toThrow(
+      'provide target and/or ttl'
+    );
+  });
+
+  it('should reject fields the API cannot change', () => {
+    for (const extra of [{ source: 'new' }, { type: 'A' }]) {
+      expect(() =>
+        validate(UpdateDnsRecordSchema, { domain: 'example.com', record_id: 123, target: '1.2.3.4', ...extra })
+      ).toThrow('Validation error');
+    }
   });
 
   it('should accept partial updates', () => {

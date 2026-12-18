@@ -12,13 +12,21 @@ import {
   Tool,
   TextContent,
 } from "@modelcontextprotocol/sdk/types.js";
-import { InfomaniakClient } from "./infomaniak-client.js";
+import { DnsRecord, InfomaniakClient } from "./infomaniak-client.js";
 import { KChatClient } from "./kchat-client.js";
+import {
+  AccessPolicy,
+  assertCallAllowed,
+  describePolicy,
+  isToolAvailable,
+  isWriteTool,
+} from "./access-policy.js";
 import {
   validate,
   AccountIdSchema,
   DomainNameSchema,
   GetDomainSchema,
+  DnsRecordTypeSchema,
   ListDnsRecordsSchema,
   CreateDnsRecordSchema,
   UpdateDnsRecordSchema,
@@ -195,107 +203,66 @@ export const tools: Tool[] = [
   },
   {
     name: "infomaniak_list_dns_records",
-    description: "List all DNS records for a domain",
+    description: "List all DNS records of a zone, with their IDs",
     inputSchema: {
       type: "object",
       properties: {
-        domain: {
-          type: "string",
-          description: "The domain name (e.g., example.com)",
-        },
+        domain: { type: "string", description: "The zone, usually the domain name (e.g., example.com)" },
       },
       required: ["domain"],
     },
   },
   {
     name: "infomaniak_create_dns_record",
-    description: "Create a new DNS record for a domain",
+    description: "Create a DNS record in a zone",
     inputSchema: {
       type: "object",
       properties: {
-        domain: {
-          type: "string",
-          description: "The domain name (e.g., example.com)",
-        },
-        source: {
-          type: "string",
-          description: "The subdomain or @ for root (e.g., www, mail, @)",
-        },
+        domain: { type: "string", description: "The zone, usually the domain name (e.g., example.com)" },
+        source: { type: "string", description: "Name relative to the zone (e.g., www), or @ for the zone itself" },
         type: {
           type: "string",
-          description: "DNS record type (A, AAAA, CNAME, MX, TXT, NS, SRV, CAA)",
-          enum: ["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV", "CAA"],
+          description: "DNS record type",
+          enum: DnsRecordTypeSchema.options,
         },
         target: {
           type: "string",
-          description: "The target value (IP address, hostname, or text)",
+          description:
+            "The record value. MX and SRV values start with the priority: \"10 mail.example.com\" (MX), \"10 5 443 host.example.com\" (SRV)",
         },
-        ttl: {
-          type: "number",
-          description: "Time to live in seconds (default: 3600)",
-        },
-        priority: {
-          type: "number",
-          description: "Priority for MX/SRV records",
-        },
+        ttl: { type: "number", description: "Time to live in seconds, 60 to 86400 (default: 3600)" },
       },
       required: ["domain", "source", "type", "target"],
+      additionalProperties: false,
     },
   },
   {
     name: "infomaniak_update_dns_record",
-    description: "Update an existing DNS record",
+    description:
+      "Change the target and/or TTL of a DNS record. The name and type cannot be changed: create a new record and delete the old one instead. Returns the previous record.",
     inputSchema: {
       type: "object",
       properties: {
-        domain: {
-          type: "string",
-          description: "The domain name",
-        },
-        record_id: {
-          type: "number",
-          description: "The DNS record ID",
-        },
-        source: {
-          type: "string",
-          description: "The subdomain or @ for root",
-        },
-        type: {
-          type: "string",
-          description: "DNS record type",
-        },
-        target: {
-          type: "string",
-          description: "The target value",
-        },
-        ttl: {
-          type: "number",
-          description: "Time to live in seconds",
-        },
-        priority: {
-          type: "number",
-          description: "Priority for MX/SRV records",
-        },
+        domain: { type: "string", description: "The zone the record belongs to" },
+        record_id: { type: "number", description: "The DNS record ID" },
+        target: { type: "string", description: "The new value, in the same format as when creating a record" },
+        ttl: { type: "number", description: "The new time to live in seconds, 60 to 86400" },
       },
       required: ["domain", "record_id"],
+      additionalProperties: false,
     },
   },
   {
     name: "infomaniak_delete_dns_record",
-    description: "Delete a DNS record",
+    description: "Delete a DNS record. Returns the deleted record so that it can be created again.",
     inputSchema: {
       type: "object",
       properties: {
-        domain: {
-          type: "string",
-          description: "The domain name",
-        },
-        record_id: {
-          type: "number",
-          description: "The DNS record ID to delete",
-        },
+        domain: { type: "string", description: "The zone the record belongs to" },
+        record_id: { type: "number", description: "The DNS record ID to delete" },
       },
       required: ["domain", "record_id"],
+      additionalProperties: false,
     },
   },
 
@@ -1249,6 +1216,24 @@ export const tools: Tool[] = [
   },
 ];
 
+/** Convert a record name as users write it (@, www, www.example.com) to the API form. */
+function toApiSource(source: string, zone: string): string {
+  const name = source.replace(/\.$/, "").toLowerCase();
+  if (name === "" || name === "@" || name === zone) return ".";
+  return name.endsWith(`.${zone}`) ? name.slice(0, -zone.length - 1) : name;
+}
+
+/**
+ * Find a record in a zone before changing it. This guarantees that the ID
+ * belongs to the zone the access policy has just checked.
+ */
+async function findDnsRecord(client: InfomaniakClient, zone: string, recordId: number): Promise<DnsRecord> {
+  const { data } = await client.getDnsRecords(zone);
+  const record = data.find((candidate) => candidate.id === recordId);
+  if (!record) throw new Error(`No DNS record with ID ${recordId} in zone ${zone}`);
+  return record;
+}
+
 /**
  * Handle a tool call and return the result
  */
@@ -1313,34 +1298,20 @@ async function handleToolCall(
     }
 
     case "infomaniak_create_dns_record": {
-      const validated = validate(CreateDnsRecordSchema, args);
-      return client.createDnsRecord(validated.domain, {
-        source: validated.source,
-        type: validated.type,
-        target: validated.target,
-        ttl: validated.ttl,
-        priority: validated.priority,
-      });
+      const { domain, source, ...record } = validate(CreateDnsRecordSchema, args);
+      return client.createDnsRecord(domain, { source: toApiSource(source, domain), ...record });
     }
 
     case "infomaniak_update_dns_record": {
-      const validated = validate(UpdateDnsRecordSchema, args);
-      return client.updateDnsRecord(
-        validated.domain,
-        validated.record_id,
-        {
-          source: validated.source,
-          type: validated.type,
-          target: validated.target,
-          ttl: validated.ttl,
-          priority: validated.priority,
-        }
-      );
+      const { domain, record_id, ...changes } = validate(UpdateDnsRecordSchema, args);
+      const previous = await findDnsRecord(client, domain, record_id);
+      return { ...(await client.updateDnsRecord(domain, record_id, changes)), previous };
     }
 
     case "infomaniak_delete_dns_record": {
-      const validated = validate(DeleteDnsRecordSchema, args);
-      return client.deleteDnsRecord(validated.domain, validated.record_id);
+      const { domain, record_id } = validate(DeleteDnsRecordSchema, args);
+      const deleted = await findDnsRecord(client, domain, record_id);
+      return { ...(await client.deleteDnsRecord(domain, record_id)), deleted };
     }
 
     // Mail Services
@@ -1802,9 +1773,14 @@ async function handleKChatToolCall(
  * Create and configure an MCP server instance
  *
  * @param client - The Infomaniak API client to use for tool calls
+ * @param policy - Tools and zones this server may use
  * @returns Configured MCP Server instance
  */
-export function createMcpServer(client: InfomaniakClient, kchatClient?: KChatClient | null): Server {
+export function createMcpServer(
+  client: InfomaniakClient,
+  policy: AccessPolicy,
+  kchatClient?: KChatClient | null,
+): Server {
   const server = new Server(
     {
       name: "infomaniak-mcp-server",
@@ -1814,12 +1790,23 @@ export function createMcpServer(client: InfomaniakClient, kchatClient?: KChatCli
       capabilities: {
         tools: {},
       },
+      instructions: describePolicy(policy),
     }
   );
 
   // Handle list tools request
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    return { tools };
+    return {
+      tools: tools
+        .filter((tool) => isToolAvailable(policy, tool.name))
+        .map((tool) => ({
+          ...tool,
+          annotations: {
+            readOnlyHint: !isWriteTool(tool.name),
+            destructiveHint: isWriteTool(tool.name) && !/_(create|add)_/.test(tool.name),
+          },
+        })),
+    };
   });
 
   // Handle tool calls
@@ -1827,6 +1814,7 @@ export function createMcpServer(client: InfomaniakClient, kchatClient?: KChatCli
     const { name, arguments: args } = request.params;
 
     try {
+      assertCallAllowed(policy, name, args);
       const result = await handleToolCall(client, name, args, kchatClient);
 
       const content: TextContent[] = [
